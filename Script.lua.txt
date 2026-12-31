@@ -1,0 +1,612 @@
+-- ============================================================
+--  Chicken gun R Present script — Made by EvilOne
+--  LocalScript in StarterGui (the ONLY script you need)
+--  v8: instant movement between presents, Russian menu texts
+-- ============================================================
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local PathfindingService = game:GetService("PathfindingService")
+
+local player = Players.LocalPlayer
+
+-- ===== Settings =====
+local TREE_NAME = "tree_pine_small_roblox"
+local CHRISTMAS_FOLDER = "Christmas"
+local PRESENTS_FOLDER = "XmasPresents"
+local TREE_WAIT = 240
+local PRESENT_WAIT = 5
+local CARRY_OFFSET = Vector3.new(0, 1, -3)
+local DROP_SPACING = 4
+local SCAN_INTERVAL = 2
+local DEBUG_SCAN = true
+
+-- ===== State =====
+local running = false
+local newPresentDetected = false
+local deliveredPresents = setmetatable({}, {__mode = "k"})
+local carried = nil
+local lastScanCount = -1
+
+-- ===== Duplicate GUI guard =====
+local playerGui = player:WaitForChild("PlayerGui")
+local oldGui = playerGui:FindFirstChild("AutoPilotMenu")
+if oldGui then oldGui:Destroy() end
+
+-- ===== GUI =====
+local gui = Instance.new("ScreenGui")
+gui.Name = "AutoPilotMenu"
+gui.ResetOnSpawn = false
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Parent = playerGui
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.new(0, 340, 0, 230)
+frame.Position = UDim2.new(0.5, -170, 0.5, -115)
+frame.BackgroundColor3 = Color3.fromRGB(15, 30, 20)
+frame.BackgroundTransparency = 0.05
+frame.BorderSizePixel = 0
+frame.Parent = gui
+frame.Active = true
+frame.Draggable = true
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 16)
+corner.Parent = frame
+
+local stroke = Instance.new("UIStroke")
+stroke.Thickness = 4
+stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+stroke.Parent = frame
+
+-- New Year palette: red, green, gold, white, blue
+local palette = {
+	Color3.fromRGB(220, 40, 40),
+	Color3.fromRGB(40, 180, 60),
+	Color3.fromRGB(255, 200, 50),
+	Color3.fromRGB(240, 240, 255),
+	Color3.fromRGB(80, 140, 255),
+}
+
+RunService.Heartbeat:Connect(function()
+	local t = os.clock() * 0.8
+	local i = math.floor(t) % #palette + 1
+	local j = i % #palette + 1
+	local f = t % 1
+	stroke.Color = palette[i]:Lerp(palette[j], f)
+end)
+
+-- ★ TOP TEXT instead of emoji
+local deco = Instance.new("TextLabel")
+deco.Name = "TopText"
+deco.Size = UDim2.new(1, -10, 0, 28)
+deco.Position = UDim2.new(0, 5, 0, 6)
+deco.BackgroundTransparency = 1
+deco.Text = "Chicken gun R Present script"
+deco.TextScaled = true
+deco.Font = Enum.Font.GothamBlack
+deco.TextColor3 = Color3.fromRGB(255, 255, 255)
+deco.TextStrokeColor3 = Color3.fromRGB(220, 40, 40)
+deco.TextStrokeTransparency = 0.5
+deco.Parent = frame
+
+-- Title
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -20, 0, 38)
+title.Position = UDim2.new(0, 10, 0, 38)
+title.BackgroundTransparency = 1
+title.Text = "🎅 Начать Фарм 🎅"
+title.TextScaled = true
+title.Font = Enum.Font.FredokaOne
+title.TextColor3 = Color3.fromRGB(255, 220, 100)
+title.TextStrokeTransparency = 0.6
+title.Parent = frame
+
+-- Start button
+local button = Instance.new("TextButton")
+button.Name = "StartButton"
+button.Size = UDim2.new(0, 240, 0, 55)
+button.Position = UDim2.new(0.5, -120, 0, 92)
+button.BackgroundColor3 = Color3.fromRGB(200, 40, 40)
+button.Text = "▶  Начать Фарм"
+button.TextScaled = true
+button.Font = Enum.Font.GothamBlack
+button.TextColor3 = Color3.fromRGB(255, 255, 255)
+button.AutoButtonColor = true
+button.Parent = frame
+
+local btnCorner = Instance.new("UICorner")
+btnCorner.CornerRadius = UDim.new(0, 12)
+btnCorner.Parent = button
+
+-- Status
+local status = Instance.new("TextLabel")
+status.Size = UDim2.new(1, -20, 0, 20)
+status.Position = UDim2.new(0, 10, 0, 156)
+status.BackgroundTransparency = 1
+status.Text = "Фарм не запущен"
+status.TextScaled = true
+status.Font = Enum.Font.Gotham
+status.TextColor3 = Color3.fromRGB(180, 220, 180)
+status.Parent = frame
+
+-- Credit
+local credit = Instance.new("TextLabel")
+credit.Name = "Credit"
+credit.Size = UDim2.new(1, -20, 0, 22)
+credit.Position = UDim2.new(0, 10, 0, 200)
+credit.BackgroundTransparency = 1
+credit.Text = "Made by EvilOne"
+credit.TextScaled = true
+credit.Font = Enum.Font.GothamBold
+credit.TextColor3 = Color3.fromRGB(255, 255, 255)
+credit.TextStrokeColor3 = Color3.fromRGB(220, 40, 40)
+credit.TextStrokeTransparency = 0.5
+credit.Parent = frame
+
+TweenService:Create(
+	credit,
+	TweenInfo.new(1.5, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
+	{TextColor3 = Color3.fromRGB(255, 200, 50)}
+):Play()
+
+-- ===== Improved Noclip System =====
+
+local noclipEnabled = false
+local noclipConnection = nil
+local noclipAddedConnection = nil
+
+local originalCollisions = {}
+
+local function applyNoclipToPart(part)
+    if not part:IsA("BasePart") then
+        return
+    end
+
+    if originalCollisions[part] == nil then
+        originalCollisions[part] = part.CanCollide
+    end
+
+    part.CanCollide = false
+end
+
+local function setNoclip(enabled)
+    noclipEnabled = enabled
+
+    if noclipConnection then
+        noclipConnection:Disconnect()
+        noclipConnection = nil
+    end
+
+    if noclipAddedConnection then
+        noclipAddedConnection:Disconnect()
+        noclipAddedConnection = nil
+    end
+
+    local character = player.Character
+
+    if not character then
+        return
+    end
+
+    if enabled then
+        originalCollisions = {}
+
+        for _, part in ipairs(character:GetDescendants()) do
+            applyNoclipToPart(part)
+        end
+
+        noclipAddedConnection =
+            character.DescendantAdded:Connect(function(part)
+                if noclipEnabled then
+                    applyNoclipToPart(part)
+                end
+            end)
+
+        noclipConnection = RunService.Stepped:Connect(function()
+            if not noclipEnabled then
+                return
+            end
+
+            if player.Character ~= character then
+                return
+            end
+
+            for _, part in ipairs(character:GetDescendants()) do
+                if part:IsA("BasePart") and part.CanCollide then
+                    applyNoclipToPart(part)
+                end
+            end
+        end)
+
+    else
+        for part, originalValue in pairs(originalCollisions) do
+            if part and part.Parent then
+                part.CanCollide = originalValue
+            end
+        end
+
+        originalCollisions = {}
+    end
+end
+
+-- ===== Helpers =====
+local function getTreePart()
+	local tree = workspace:FindFirstChild(TREE_NAME)
+	if not tree then
+		local christmas = workspace:FindFirstChild(CHRISTMAS_FOLDER)
+		if christmas then
+			tree = christmas:FindFirstChild(TREE_NAME)
+			if not tree then
+				for _, desc in ipairs(christmas:GetDescendants()) do
+					if desc.Name == TREE_NAME then
+						tree = desc
+						break
+					end
+				end
+			end
+		end
+	end
+	if not tree then return nil end
+	if tree:IsA("BasePart") then return tree end
+	if tree.PrimaryPart then return tree.PrimaryPart end
+	return tree:FindFirstChildWhichIsA("BasePart")
+end
+
+local function findPresentsFolder()
+	local f = workspace:FindFirstChild(PRESENTS_FOLDER)
+	if f then return f end
+	for _, d in ipairs(workspace:GetDescendants()) do
+		if d.Name == PRESENTS_FOLDER then
+			print("[Farm] Folder found via deep search: " .. d:GetFullName())
+			return d
+		end
+	end
+	return nil
+end
+
+local function getPresentObjects()
+	local folder = findPresentsFolder()
+	if not folder then return {} end
+
+	local list = {}
+	local seen = {}
+
+	for _, d in ipairs(folder:GetDescendants()) do
+		if d:IsA("BasePart") and not string.find(string.lower(d.Name), "ghost") then
+			local owner = d
+			local cur = d
+			while cur.Parent and cur.Parent ~= folder do
+				cur = cur.Parent
+			end
+			owner = cur
+
+			if not seen[owner] then
+				seen[owner] = true
+				if not deliveredPresents[owner] then
+					table.insert(list, { object = owner, part = d })
+				end
+			end
+		end
+	end
+	return list
+end
+
+-- ★ v8: event-driven walking — no artificial delays between waypoints
+local function walkTo(targetPosition, timeout)
+	timeout = timeout or 120
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if not humanoid or not root then return false end
+
+	-- Already there? Return instantly
+	if (root.Position - targetPosition).Magnitude < 10 then
+		return true
+	end
+
+	-- Build waypoints (pathfinding, or direct walk as fallback)
+	local waypoints = nil
+	local path = PathfindingService:CreatePath({
+		AgentCanJump = false,
+		AgentCanClimb = false,
+		AgentHeight = humanoid.HipHeight * 2,
+		AgentRadius = 2,
+		WaypointSpacing = 4,
+	})
+	local ok = pcall(function()
+		path:ComputeAsync(root.Position, targetPosition)
+	end)
+	if ok and path.Status == Enum.PathStatus.Success then
+		waypoints = path:GetWaypoints()
+	else
+		waypoints = { { Position = targetPosition } } -- direct walk
+	end
+
+	local startTime = os.clock()
+	for _, waypoint in ipairs(waypoints) do
+		humanoid:MoveTo(waypoint.Position)
+
+		-- Wait for MoveToFinished event (fires the moment the waypoint is reached)
+		local finished = false
+		local conn
+		conn = humanoid.MoveToFinished:Connect(function()
+			finished = true
+		end)
+
+		local lastPos = root.Position
+		local stuckTimer = 0
+		while not finished do
+			task.wait(0.15)
+
+			-- Stuck detection
+			if (root.Position - lastPos).Magnitude < 0.3 then
+				stuckTimer += 0.15
+				if stuckTimer > 3 then break end
+			else
+				stuckTimer = 0
+				lastPos = root.Position
+			end
+
+			if not player.Character then
+				conn:Disconnect()
+				return false
+			end
+			if os.clock() - startTime > timeout then
+				conn:Disconnect()
+				humanoid:MoveTo(root.Position)
+				return false
+			end
+		end
+		conn:Disconnect()
+	end
+
+	return (root.Position - targetPosition).Magnitude < 12
+end
+
+-- ===== Carry logic =====
+local carryConn = nil
+
+local function startCarrying(object)
+	local character = player.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if not root then return false end
+
+	carried = { object = object, welds = {} }
+
+	local parts = object:IsA("BasePart") and { object } or object:GetDescendants()
+	for _, p in ipairs(parts) do
+		if p:IsA("BasePart") then
+			p.Anchored = false
+			local weld = Instance.new("WeldConstraint")
+			weld.Name = "CarryWeld"
+			weld.Part0 = root
+			weld.Part1 = p
+			weld.C0 = CFrame.new(CARRY_OFFSET) * root.CFrame:Inverse() * p.CFrame
+			weld.Parent = root
+			table.insert(carried.welds, weld)
+		end
+	end
+
+	carryConn = RunService.Heartbeat:Connect(function()
+		if not carried then return end
+		local list = carried.object:IsA("BasePart") and { carried.object } or carried.object:GetDescendants()
+		for _, p in ipairs(list) do
+			if p:IsA("BasePart") and p.Anchored then
+				p.Anchored = false
+			end
+		end
+	end)
+
+	return true
+end
+
+local function stopCarrying(dropPos)
+	if carryConn then
+		carryConn:Disconnect()
+		carryConn = nil
+	end
+	if not carried then return end
+
+	local object = carried.object
+
+	local stand = Instance.new("Part")
+	stand.Name = "DropStand_" .. object.Name
+	stand.Size = Vector3.new(1, 1, 1)
+	stand.Transparency = 1
+	stand.CanCollide = false
+	stand.Anchored = true
+	stand.CFrame = CFrame.new(dropPos)
+	stand.Parent = workspace
+
+	local parts = object:IsA("BasePart") and { object } or object:GetDescendants()
+	for _, p in ipairs(parts) do
+		if p:IsA("BasePart") then
+			for _, w in ipairs(carried.welds) do
+				if w.Parent then w:Destroy() end
+			end
+			local weld = Instance.new("WeldConstraint")
+			weld.Part0 = stand
+			weld.Part1 = p
+			weld.C0 = stand.CFrame:Inverse() * p.CFrame
+			weld.Parent = stand
+		end
+	end
+
+	deliveredPresents[object] = true
+	carried = nil
+	print("[Farm] Present delivered: " .. object.Name)
+end
+
+-- ===== Auto-detection =====
+local function watchFolder()
+	local folder = findPresentsFolder()
+	if not folder then
+		warn("[Farm] Folder " .. PRESENTS_FOLDER .. " not found! Retrying in 5s...")
+		task.delay(5, watchFolder)
+		return
+	end
+	print("[Farm] Watching folder: " .. folder:GetFullName())
+
+	folder.ChildAdded:Connect(function(child)
+		if not string.find(string.lower(child.Name), "ghost") then
+			newPresentDetected = true
+			print("[Farm] New present detected: " .. child.Name)
+		end
+	end)
+end
+watchFolder()
+
+task.spawn(function()
+	while true do
+		task.wait(SCAN_INTERVAL)
+		local found = getPresentObjects()
+		if DEBUG_SCAN and (#found ~= lastScanCount) then
+			local names = {}
+			for _, e in ipairs(found) do table.insert(names, e.object.Name) end
+			if #found > 0 then
+				print("[Farm] Scan: FOUND " .. #found .. " presents: " .. table.concat(names, ", "))
+			else
+				print("[Farm] Scan: 0 fresh presents")
+			end
+			lastScanCount = #found
+		end
+		if running and #found > 0 and not newPresentDetected then
+			newPresentDetected = true
+		end
+	end
+end)
+
+-- ===== Wait at the tree =====
+local function waitAtTree(seconds)
+	for remaining = seconds, 1, -1 do
+		if newPresentDetected then return true end
+		local min = math.floor(remaining / 60)
+		local sec = remaining % 60
+		status.Text = string.format("Жду у ёлки: %d:%02d", min, sec)
+		task.wait(1)
+	end
+	return false
+end
+
+-- ===== Main cycle (presents first) =====
+local function runCycle()
+	if running then return end
+	running = true
+	newPresentDetected = false
+	setNoclip(false)
+
+	button.Text = "⏳  Идёт фарм..."
+	button.BackgroundColor3 = Color3.fromRGB(40, 120, 60)
+
+	task.spawn(function()
+		local dropIndex = 0
+
+		while running and player.Character do
+			-- 1. Presents FIRST — tree skipped if any exist
+			local presents = getPresentObjects()
+
+			if #presents > 0 then
+				while running and player.Character do
+					presents = getPresentObjects()
+					if #presents == 0 then break end
+
+					local entry = presents[1]
+					status.Text = "Иду к подарку: " .. entry.object.Name
+
+					setNoclip(true)
+					print("Walking to present: " .. entry.object.Name .. " [Noclip ON]")
+
+					local reached = walkTo(entry.part.Position + Vector3.new(0, 0, 4), 120)
+
+					setNoclip(false)
+
+					if not reached then
+						warn("Could not reach: " .. entry.object.Name)
+						task.wait(2)
+						break
+					end
+
+					status.Text = "Беру подарок: " .. entry.object.Name
+					task.wait(PRESENT_WAIT)
+					if not running or not player.Character then break end
+
+					if not startCarrying(entry.object) then break end
+
+					setNoclip(true)
+
+					local treePart = getTreePart()
+					local treePos = treePart and treePart.Position or Vector3.new(0, 0, 0)
+					status.Text = "Несу подарок к ёлке..."
+					if walkTo(treePos + Vector3.new(0, 0, 5), 120) then
+						setNoclip(false)
+						dropIndex += 1
+						local angle = dropIndex * 1.0
+						local dropPos = treePos + Vector3.new(math.cos(angle) * DROP_SPACING, 0, math.sin(angle) * DROP_SPACING)
+						stopCarrying(dropPos)
+						status.Text = "Подарок отнесён! 🎁"
+						task.wait(0.2) -- ★ almost no pause before the next present
+					else
+						stopCarrying(player.Character.HumanoidRootPart.Position)
+					end
+				end
+			end
+
+			-- 2. No presents -> tree + 4 minute timer
+			if not running or not player.Character then break end
+
+			newPresentDetected = false
+			local tree = getTreePart()
+			if tree then
+				status.Text = "Иду к ёлке..."
+				walkTo(tree.Position + Vector3.new(0, 0, 5), 120)
+			else
+				warn("Tree not found!")
+				task.wait(5)
+			end
+			if not running or not player.Character then break end
+
+			waitAtTree(TREE_WAIT)
+		end
+
+		-- Final safety
+		if carried and player.Character and player.Character:FindFirstChild("HumanoidRootPart") then
+			stopCarrying(player.Character.HumanoidRootPart.Position)
+		end
+		setNoclip(false)
+		running = false
+		button.Text = "▶  Начать Фарм"
+		button.BackgroundColor3 = Color3.fromRGB(200, 40, 40)
+		status.Text = "Фарм остановлен"
+	end)
+end
+
+-- ===== Button =====
+button.MouseButton1Click:Connect(function()
+	if running then
+		status.Text = "Фарм уже идёт! 🎁"
+		return
+	end
+
+	TweenService:Create(button, TweenInfo.new(0.1), {Size = UDim2.new(0, 230, 0, 50)}):Play()
+	task.wait(0.1)
+	TweenService:Create(button, TweenInfo.new(0.1), {Size = UDim2.new(0, 240, 0, 55)}):Play()
+
+	runCycle()
+end)
+
+-- Reset on respawn
+player.CharacterAdded:Connect(function()
+	if running then
+		running = false
+		button.Text = "▶  Начать Фарм"
+		button.BackgroundColor3 = Color3.fromRGB(200, 40, 40)
+		status.Text = "Фарм остановлен (респавн)"
+	end
+	if carryConn then carryConn:Disconnect() carryConn = nil end
+	carried = nil
+	setNoclip(false)
+end)
+
+print("[Chicken gun R Present script] Loaded. Press the button to start.")
